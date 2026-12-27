@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shop</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#catalog">Shop</a>
+    <nav>
+      <a href="#catalog">Catalog</a>
+      <a href="#cart">Cart <span id="cart-count" class="badge">0</span></a>
+      <a href="#orders">Orders</a>
+    </nav>
+    <div class="session">
+      <span id="session-email"></span>
+      <button id="logout" class="link" hidden>Sign out</button>
+      <a id="login-link" href="#account">Sign in</a>
+    </div>
+  </header>
+
+  <div id="notice" class="notice" role="status" hidden></div>
+
+  <main>
+    <section id="view-catalog" class="view">
+      <div class="view-head">
+        <h1>Catalog</h1>
+        <label>Category
+          <select id="category-filter"><option value="">All</option></select>
+        </label>
+      </div>
+      <div id="products" class="grid"></div>
+    </section>
+
+    <section id="view-cart" class="view" hidden>
+      <h1>Cart</h1>
+      <table class="table">
+        <thead><tr><th>Item</th><th>Price</th><th>Qty</th><th class="num">Total</th><th></th></tr></thead>
+        <tbody id="cart-items"></tbody>
+        <tfoot><tr><th colspan="3">Total</th><th id="cart-total" class="num"></th><th></th></tr></tfoot>
+      </table>
+      <p id="cart-empty" class="muted" hidden>Your cart is empty.</p>
+      <button id="checkout" class="primary">Place order</button>
+    </section>
+
+    <section id="view-orders" class="view" hidden>
+      <h1>Orders</h1>
+      <p class="muted">Payments use a mock provider. No real card is charged.</p>
+      <div id="orders-list"></div>
+    </section>
+
+    <section id="view-account" class="view narrow" hidden>
+      <h1>Account</h1>
+      <form id="auth-form" class="card form">
+        <label>Email <input id="email" type="email" autocomplete="email" required></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" minlength="8" required></label>
+        <div class="row">
+          <button type="submit" class="primary" data-mode="login">Sign in</button>
+          <button type="submit" data-mode="register">Create account</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

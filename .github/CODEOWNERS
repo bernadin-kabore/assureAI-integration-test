@@ -1,0 +1,8 @@
+# Default owner for everything in this repository.
+*                       @bernadin-kabore
+
+# Payment, auth and schema changes are the highest-risk areas.
+/app/payments/          @bernadin-kabore
+/app/auth/              @bernadin-kabore
+/migrations/            @bernadin-kabore
+/.github/               @bernadin-kabore

@@ -1,0 +1,37 @@
+# Local stack: the shop on http://localhost:${SHOP_HOST_PORT:-8080} backed by PostgreSQL.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shop-dev-password}
+    volumes:
+      - shop-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    environment:
+      SHOP_ENV: ${SHOP_ENV:-development}
+      SHOP_SECRET_KEY: ${SHOP_SECRET_KEY:-}
+      SHOP_DATABASE_URL: postgresql+psycopg://shop:${POSTGRES_PASSWORD:-shop-dev-password}@db:5432/shop
+      SHOP_SEED_SAMPLE_DATA: "1"
+    ports:
+      - "127.0.0.1:${SHOP_HOST_PORT:-8080}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+volumes:
+  shop-db:
