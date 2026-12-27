@@ -56,6 +56,7 @@ def get_cart(user: CurrentUser, db: DbSession):
 
 @router.post("", status_code=201)
 def add_item(body: AddItem, user: CurrentUser, db: DbSession):
+    """Add units of a product to the cart, merging with an existing line (409 if beyond stock)."""
     product = db.get(Product, body.product_id)
     if product is None:
         raise HTTPException(status_code=404, detail="product not found")
@@ -74,6 +75,7 @@ def add_item(body: AddItem, user: CurrentUser, db: DbSession):
 
 @router.put("/{product_id}")
 def set_quantity(product_id: int, body: SetQuantity, user: CurrentUser, db: DbSession):
+    """Set a cart line's quantity; 0 removes the line (409 if beyond stock)."""
     item = db.execute(
         select(CartItem).where(CartItem.user_id == user.id, CartItem.product_id == product_id)
     ).scalar_one_or_none()
