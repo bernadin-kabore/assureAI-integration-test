@@ -17,8 +17,8 @@ def test_add_merges_quantities(client, products, auth_headers):
 def test_set_quantity_and_remove(client, products, auth_headers):
     client.post("/api/cart", json={"product_id": products["BOOK"]}, headers=auth_headers)
     client.post("/api/cart", json={"product_id": products["LAMP"]}, headers=auth_headers)
-    cart = client.put(f"/api/cart/{products['BOOK']}", json={"quantity": 5}, headers=auth_headers).json()
-    assert cart["total_cents"] == 5 * 1000 + 4000
+    cart = client.put(f"/api/cart/{products['BOOK']}", json={"quantity": 3}, headers=auth_headers).json()
+    assert cart["total_cents"] == 3 * 1000 + 4000
     cart = client.put(f"/api/cart/{products['LAMP']}", json={"quantity": 0}, headers=auth_headers).json()
     assert [i["name"] for i in cart["items"]] == ["Book"]
     assert client.put(f"/api/cart/{products['LAMP']}", json={"quantity": 1}, headers=auth_headers).status_code == 404
@@ -48,3 +48,15 @@ def test_clear_cart(client, products, auth_headers):
     client.post("/api/cart", json={"product_id": products["BOOK"]}, headers=auth_headers)
     assert client.delete("/api/cart", headers=auth_headers).status_code == 204
     assert client.get("/api/cart", headers=auth_headers).json()["items"] == []
+
+
+def test_cart_quantity_cannot_exceed_stock(client, products, auth_headers):
+    # BOOK has 3 in stock, GONE has none.
+    assert client.post("/api/cart", json={"product_id": products["GONE"]}, headers=auth_headers).status_code == 409
+    client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 2}, headers=auth_headers)
+    resp = client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 2}, headers=auth_headers)
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "only 3 in stock"
+    assert client.put(f"/api/cart/{products['BOOK']}", json={"quantity": 4}, headers=auth_headers).status_code == 409
+    cart = client.get("/api/cart", headers=auth_headers).json()
+    assert cart["items"][0]["quantity"] == 2

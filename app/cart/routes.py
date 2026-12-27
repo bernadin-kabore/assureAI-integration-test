@@ -21,6 +21,14 @@ class SetQuantity(BaseModel):
     quantity: int = Field(ge=0, le=MAX_QUANTITY)
 
 
+def _check_stock(product: Product | None, quantity: int) -> None:
+    """A cart line may not ask for more units than are in stock. Checkout re-checks stock atomically;
+    this only stops shoppers from building a cart that can never be paid for."""
+    if product is None or quantity > product.stock:
+        available = product.stock if product else 0
+        raise HTTPException(status_code=409, detail=f"only {available} in stock")
+
+
 def _cart(db: Session, user: User) -> dict:
     rows = db.execute(
         select(CartItem, Product)
@@ -48,21 +56,26 @@ def get_cart(user: CurrentUser, db: DbSession):
 
 @router.post("", status_code=201)
 def add_item(body: AddItem, user: CurrentUser, db: DbSession):
-    if db.get(Product, body.product_id) is None:
+    """Add units of a product to the cart, merging with an existing line (409 if beyond stock)."""
+    product = db.get(Product, body.product_id)
+    if product is None:
         raise HTTPException(status_code=404, detail="product not found")
     item = db.execute(
         select(CartItem).where(CartItem.user_id == user.id, CartItem.product_id == body.product_id)
     ).scalar_one_or_none()
+    quantity = min((item.quantity if item else 0) + body.quantity, MAX_QUANTITY)
+    _check_stock(product, quantity)
     if item is None:
-        db.add(CartItem(user_id=user.id, product_id=body.product_id, quantity=body.quantity))
+        db.add(CartItem(user_id=user.id, product_id=body.product_id, quantity=quantity))
     else:
-        item.quantity = min(item.quantity + body.quantity, MAX_QUANTITY)
+        item.quantity = quantity
     db.flush()
     return _cart(db, user)
 
 
 @router.put("/{product_id}")
 def set_quantity(product_id: int, body: SetQuantity, user: CurrentUser, db: DbSession):
+    """Set a cart line's quantity; 0 removes the line (409 if beyond stock)."""
     item = db.execute(
         select(CartItem).where(CartItem.user_id == user.id, CartItem.product_id == product_id)
     ).scalar_one_or_none()
@@ -71,6 +84,7 @@ def set_quantity(product_id: int, body: SetQuantity, user: CurrentUser, db: DbSe
     if body.quantity == 0:
         db.delete(item)
     else:
+        _check_stock(db.get(Product, product_id), body.quantity)
         item.quantity = body.quantity
     db.flush()
     return _cart(db, user)
