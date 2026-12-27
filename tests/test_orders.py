@@ -32,11 +32,14 @@ def test_empty_cart_cannot_order(client, products, auth_headers):
 
 def test_insufficient_stock_rolls_back_everything(client, db, products, auth_headers):
     client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 1}, headers=auth_headers)
-    client.post("/api/cart", json={"product_id": products["LAMP"], "quantity": 2}, headers=auth_headers)
+    client.post("/api/cart", json={"product_id": products["LAMP"], "quantity": 1}, headers=auth_headers)
+    # The lamp sells out elsewhere after it was put in this cart.
+    db.get(Product, products["LAMP"]).stock = 0
+    db.commit()
     resp = client.post("/api/orders", headers=auth_headers)
     assert resp.status_code == 409
     assert _stock(db, products["BOOK"]) == 3  # the BOOK decrement was rolled back
-    assert _stock(db, products["LAMP"]) == 1
+    assert _stock(db, products["LAMP"]) == 0
     assert len(client.get("/api/cart", headers=auth_headers).json()["items"]) == 2
     assert client.get("/api/orders", headers=auth_headers).json() == []
 
