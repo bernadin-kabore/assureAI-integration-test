@@ -87,6 +87,48 @@ jobs:
           name: junit-postgres
           path: reports/
 
+  # SAST and dependency scanning, published as SARIF artifacts. AssureAI pulls them as sast and sca
+  # evidence (required for critical changes). Findings do not fail this job: AssureAI's policy decides.
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install semgrep==1.190.0 pip-audit==2.10.1
+      - name: SAST (Semgrep)
+        run: |
+          mkdir -p reports/sast reports/sca
+          semgrep scan --config p/python --metrics=off --sarif --output reports/sast/semgrep.sarif app
+      - name: Dependency scan (pip-audit, converted to SARIF)
+        run: |
+          pip-audit -r requirements.txt -f json -o reports/sca/pip-audit.json || true
+          python - <<'PY'
+          import json
+          data = json.load(open("reports/sca/pip-audit.json"))
+          deps = data["dependencies"] if isinstance(data, dict) else data
+          results = [
+              {"ruleId": v["id"], "level": "error",
+               "message": {"text": f"{d['name']} {d['version']}: {v['id']} (fixed in {', '.join(v.get('fix_versions') or ['no release'])})"},
+               "locations": [{"physicalLocation": {"artifactLocation": {"uri": "requirements.txt"}}}]}
+              for d in deps for v in d.get("vulns", [])
+          ]
+          sarif = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "pip-audit"}}, "results": results}]}
+          json.dump(sarif, open("reports/sca/pip-audit.sarif", "w"), indent=1)
+          print(len(results), "known vulnerabilities")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sast-report
+          path: reports/sast/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sca-report
+          path: reports/sca/pip-audit.sarif
+
   docker:
     runs-on: ubuntu-latest
     needs: [lint, test-sqlite]
