@@ -1,0 +1,26 @@
+# AssureAI repository policy for bernadin-kabore/assureAI-integration-test.
+# AssureAI loads this file only from the default branch (develop), never from a pull request, and merges
+# it over the organization policy. It can only ADD requirements; anything weaker is ignored.
+# This file is itself protected: changing it is a critical-risk change needing security-team approval.
+version: 1
+
+review:
+  rules:
+    # Stock and order state: a bug here oversells or loses orders. Raised from the file classifications
+    # (public_api / database -> high) to an explicit rule so a human always reviews it.
+    - name: cart_and_orders
+      paths: ["app/cart/**", "app/orders/**", "app/models.py", "app/db.py"]
+      risk: high
+      approval: human
+    # Who may approve what, and the policy itself.
+    - name: governance_files
+      paths: [".github/CODEOWNERS", ".assureai/**"]
+      risk: critical
+      approval: human
+      required_reviewers: [security-team]
+    # How the application runs in its container.
+    - name: container_runtime
+      paths: ["docker/**", "docker-compose*.yml", ".dockerignore"]
+      risk: high
+      approval: human
+      required_reviewers: [platform-team]
