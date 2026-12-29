@@ -1,0 +1,141 @@
+# Organization policy v3 for the `assureai-it` organization (AssureAI integration testing).
+# Active since 2026-12-29: proposed by the org admin account and approved by a second AssureAI account
+# (kabore-platform); both belong to the repository owner, see docs/INTEGRATION_LOG.md, step 4.
+# Replaces v2 (identical to AssureAI's built-in default). Repository policies may only ADD
+# requirements to this policy, never remove them.
+#
+# The only change from v2 is verification.by_risk (see the comment there). It is a WEAKENING, so AssureAI
+# staged it as pending_approval until a different account approved it.
+version: 1
+
+review:
+  default_risk: medium
+  rules:
+    - name: documentation
+      paths: ["docs/**", "**/*.md", "**/*.rst"]
+      risk: low
+      approval: automated
+    - name: styling
+      paths: ["**/*.css", "**/*.scss", "**/styles/**"]
+      risk: low
+      approval: automated
+    - name: payment_processing
+      paths: ["**/payments/**", "**/billing/**"]
+      risk: critical
+      approval: human
+      required_checks: [integration_tests, idempotency_tests, concurrency_tests, security_review]
+      required_reviewers: [payment-service-owner]
+    - name: authentication
+      paths: ["**/auth/**", "**/authentication/**", "**/login/**", "**/session*"]
+      risk: critical
+      approval: human
+      required_checks: [security_tests, security_review]
+      required_reviewers: [security-team]
+    - name: database_migrations
+      paths: ["**/migrations/**", "**/alembic/**", "**/*.sql"]
+      risk: high
+      approval: human
+      required_checks: [migration_validation, rollback_validation]
+    - name: infrastructure
+      paths: ["**/terraform/**", "**/*.tf", "**/helm/**", "**/k8s/**", "**/kubernetes/**", "Dockerfile", "**/Dockerfile"]
+      risk: high
+      approval: human
+      required_checks: [infrastructure_validation]
+      required_reviewers: [platform-team]
+    - name: ci_cd
+      paths: [".github/workflows/**", "Jenkinsfile", ".gitlab-ci.yml"]
+      risk: high
+      approval: human
+      required_reviewers: [platform-team]
+    - name: assurance_policy
+      paths: [".assureai/**", "assurance.yaml", "policies/**"]
+      risk: critical
+      approval: human
+      required_reviewers: [security-team]
+  # Risk floors applied to components discovered by repository intelligence.
+  classification_risk:
+    payment: critical
+    authentication: critical
+    authorization: critical
+    sensitive_data: critical
+    public_api: high
+    database: high
+    infrastructure: high
+    ci_cd: high
+    dependencies: high
+    business_logic: medium
+    utility: low
+    documentation: low
+    styling: low
+    test: low
+  safeguards:
+    escalate_unknown_dependencies: true
+    reassess_risk_after_implementation: true
+    require_approval_on_scope_change: true
+    protect_verification_tests: true
+    protect_policy_files: true
+
+baseline:
+  # Checks that are always required, whatever the risk. Risk can only add to this list.
+  required_checks: [unit_tests, secret_scan]
+
+approvals:
+  plan_approval_from: high          # plans of high/critical changes need a human
+  contract_approval_from: high      # behavioral contracts of high/critical changes need a human
+  code_review_from: high            # targeted human code review for high/critical changes
+  min_approvers: {low: 0, medium: 0, high: 1, critical: 2}
+  allow_self_approval: false
+
+verification:
+  # v2 also required api_contract_tests and behavioral_tests at high and critical. Both come only from an
+  # approved behavioral contract, which exists only for changes governed in Orchestrate mode; for a plain
+  # pull request they can never be produced, so Enforce mode would block every high-risk PR forever.
+  # Orchestrated changes are unaffected: an approved contract adds a requirement for each of its
+  # invariants, independently of this table.
+  # integration_tests (medium and up) and sast/sca (critical) stay: they have a real producer once CI
+  # evidence reaches AssureAI. Until then, medium-and-above changes are blocked in Enforce mode by design.
+  by_risk:
+    low: []
+    medium: [integration_tests]
+    high: [integration_tests]
+    critical: [integration_tests, sast, sca]
+  evidence_max_age_hours: 72
+
+findings:
+  weights: {severity: 0.30, evidence: 0.25, business_impact: 0.20, actionability: 0.15, relevance: 0.10}
+  publish_threshold: 80
+  validate_threshold: 60
+  blocking:
+    severities: [critical, high]
+    min_evidence_class: strongly_supported   # reproduced > statically_demonstrated > strongly_supported
+    always_blocking_categories: [secret_exposure]
+  report_preexisting_defects: false
+  max_published_per_review: 15
+
+deployment:
+  strategy_by_risk: {low: rolling, medium: rolling, high: canary, critical: canary}
+  canary:
+    steps: [10, 25, 50, 100]
+    observation_window_seconds: 300
+    min_samples: 200
+    max_error_rate_delta: 0.01
+    max_latency_p95_ratio: 1.25
+  auto_rollback: false
+  require_release_attestation_from: high
+  allow_ungoverned_releases: false
+
+remediation:
+  enabled: false
+  max_attempts: 3
+  max_duration_minutes: 60
+  max_tokens: 400000
+  max_cost_usd: 10.0
+
+budgets:
+  review_usd: 3.0
+  change_usd: 20.0
+  repository_monthly_usd: 500.0
+  organization_monthly_usd: 5000.0
+
+merge:
+  auto_merge: false
