@@ -74,3 +74,12 @@ def test_concurrent_orders_cannot_oversell_last_unit(client, db, products):
         codes = sorted(pool.map(place, buyers))
     assert codes == [201, 409]
     assert _stock(db, products["LAMP"]) == 0
+
+
+def test_cancel_order_returns_stock(client, db, products, auth_headers):
+    client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 2}, headers=auth_headers)
+    order = client.post("/api/orders", headers=auth_headers).json()
+    resp = client.post(f"/api/orders/{order['id']}/cancel", headers=auth_headers)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "cancelled"
+    assert _stock(db, products["BOOK"]) == 3

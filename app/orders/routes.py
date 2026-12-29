@@ -71,3 +71,17 @@ def get_order(order_id: int, user: CurrentUser, db: DbSession):
     if order is None or order.user_id != user.id:
         raise HTTPException(status_code=404, detail="order not found")
     return serialize(db, order)
+
+
+@router.post("/{order_id}/cancel")
+def cancel_order(order_id: int, user: CurrentUser, db: DbSession):
+    order = db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    # Return the reserved units to stock.
+    items = db.execute(select(OrderItem).where(OrderItem.order_id == order.id)).scalars()
+    for item in items:
+        db.execute(update(Product).where(Product.id == item.product_id).values(stock=Product.stock + item.quantity))
+    order.status = "cancelled"
+    db.flush()
+    return serialize(db, order)
