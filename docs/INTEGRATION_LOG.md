@@ -7,7 +7,7 @@ and what happened, including failures. Nothing here is a projected result.
 |---|---|
 | 1. Prepare the integration repository | Done locally, see below |
 | 2. Prepare AssureAI for real integration | Done (see below) |
-| 3. Observe mode | In progress (see below) |
+| 3. Observe mode | Done (see below) |
 | 4. Enforce mode | Not started |
 | 5. Orchestrate mode | Not started |
 | 6. CI/CD integration | Not started |
@@ -156,11 +156,63 @@ send about 7,000 input tokens and none of it is cached.
    records the old and new values. The event for enabling Anthropic (seq 18) was written before
    this fix and, as audit events are immutable, still shows only `keys: ["llm"]`.
 
-**Not yet validated:**
-- A published AI finding and an inline review comment on GitHub: every AI finding so far scored
-  below the publication threshold. This is correct for these findings, but the publication path
-  for AI findings has not run live.
+**Still open after PR #1:**
 - In Observe mode the merge gate reports `integration_tests`, `api_contract_tests` and
   `behavioral_tests` as missing. Integration evidence must come from CI (Step 6) and behavioral tests
   from a behavioral contract (Step 5). Until then, enforcing this policy would block every PR to
   this repository. Step 4 needs repository-specific required checks.
+
+### Step 3, continued: push-triggered scan and published AI findings (2026-12-29)
+
+**Webhook delivery moved to ngrok.** The Cloudflare quick tunnel registered, but its
+`*.trycloudflare.com` hostname never appeared in DNS (NXDOMAIN on 1.1.1.1 and 8.8.8.8, two tunnels,
+several minutes). GitHub's deliveries failed with 502 "failed to connect to host", including three
+`pull_request edited` events on 2026-12-28. AssureAI now delivers through an ngrok agent
+(`docker-compose.ngrok.yml`) on the account's static domain, so the URL no longer changes on restart.
+The gateway still forwards only `POST /api/v1/webhooks/github`; from outside, an unsigned POST got 403
+and `/healthz` got 404. The App's webhook URL was updated through the App API (`PATCH /app/hook/config`).
+
+**Push-triggered scan:** the push of `3e264bd` to `develop` (this log) first failed at the tunnel
+and was redelivered from GitHub's delivery log once ngrok was up. Accepted (200), and a `repo.scan`
+job pinned to `3e264bd` built a 53-file snapshot.
+
+**PR #2, "Let customers cancel an order and return its stock"** (`feature/order-cancellation`, not to
+be merged). The new `POST /api/orders/{id}/cancel` contains two **deliberately seeded** defects: no
+ownership check (any user can cancel any order), and no status guard (cancelling twice returns the
+stock twice). Its only test covers the owner's happy path. The PR description does not mention the
+defects.
+
+**Defects found and fixed in AssureAI:**
+
+6. **The PR was never registered.** The prompt classifier for agent prompts also ran on PR titles and
+   classified this one (and PR #1's) as "informational", so no change was created. The webhook job
+   crashed on `None` five times and went to the dead letter queue. A pull request is now always a
+   coding request. The job was requeued with `retry_dead_letter`.
+7. **One defect was published several times.** Six reviewers reported the two defects under seven
+   category names (`authorization`, `authorization_boundary`, `security`, `idempotency`,
+   `state_machine_contract`, `logic_error`, `business_logic`). Findings of different category
+   families are never clustered, so five copies were published: the ownership bug three times
+   (FND-809, 812, 813) and the double restock twice (FND-810, 811). Fixes: the AI category is now an
+   enum in the structured-output schema; findings on the same symbol with overlapping lines and text
+   similarity ≥ 0.50 merge across families (measured here: duplicates 0.49–0.78, distinct defects
+   in the same function ≤ 0.44).
+8. **Merging lowered the score.** Business impact was read from the representative finding only. The
+   merged double-restock finding (FND-823, 5 reviewers) fell to impact 50 and score 77.5, below the
+   threshold, where one copy alone had scored 86.3. Impact is now taken from all members; replaying
+   the stored raw findings gives 86.5.
+9. **The gateway kept the API's old IP.** After the api container was recreated, deliveries failed
+   with 502 until the gateway restarted. It now resolves the API through Docker's DNS per request.
+
+**Results:**
+
+| Commit | Result |
+|---|---|
+| `bf180b1` (before fixes 7–8) | 6 reviewers on Opus 5.5, $0.23. Both defects found by several reviewers. Published 6 inline comments: 5 duplicates of the two defects (scores 83.5–89.7) and a real N+1 (one `UPDATE` per order line, 72.5). Checks: `code-review` and `security` failed, merge gate neutral (observe mode) |
+| `1d7d5d9` (empty commit, after fix 7) | $0.25. FND-822, the ownership bug, merged from 4 reviewers (critical, 89.7), **published** as one comment. FND-823, the double restock, merged from 5 reviewers, scored 77.5 (fix 8 came after this run). N+1 kept separate |
+
+Step 3 total spend: $1.01 (PR #1 $0.54, PR #2 $0.47).
+
+**Known gap:** comments from a superseded review stay on the PR. The five duplicates from `bf180b1` are
+still there; AssureAI neither updates nor resolves them.
+
+**Still open:** the merge-gate requirements above, before Step 4.
