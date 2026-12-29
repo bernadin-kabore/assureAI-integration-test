@@ -14,7 +14,7 @@ review:
       approval: human
     # Who may approve what, and the policy itself.
     - name: governance_files
-      paths: [".github/CODEOWNERS", ".assureai/**"]
+      paths: [".github/CODEOWNERS", ".assureai/**", "assurance_harness.py"]
       risk: critical
       approval: human
       required_reviewers: [security-team]
