@@ -14,6 +14,17 @@ def test_add_merges_quantities(client, products, auth_headers):
     assert cart["total_cents"] == 3000
 
 
+def test_adding_beyond_the_line_limit_is_rejected_not_capped(client, products, auth_headers):
+    client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 60}, headers=auth_headers)
+    resp = client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 41}, headers=auth_headers)
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "a cart line holds at most 100 units"
+    cart = client.get("/api/cart", headers=auth_headers).json()
+    assert cart["items"][0]["quantity"] == 60  # unchanged
+    ok = client.post("/api/cart", json={"product_id": products["BOOK"], "quantity": 40}, headers=auth_headers)
+    assert ok.json()["items"][0]["quantity"] == 100
+
+
 def test_set_quantity_and_remove(client, products, auth_headers):
     client.post("/api/cart", json={"product_id": products["BOOK"]}, headers=auth_headers)
     client.post("/api/cart", json={"product_id": products["LAMP"]}, headers=auth_headers)

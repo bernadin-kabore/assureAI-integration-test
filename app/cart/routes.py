@@ -55,8 +55,11 @@ def add_item(body: AddItem, user: CurrentUser, db: DbSession):
     ).scalar_one_or_none()
     if item is None:
         db.add(CartItem(user_id=user.id, product_id=body.product_id, quantity=body.quantity))
+    elif item.quantity + body.quantity > MAX_QUANTITY:
+        # Capping silently would leave the customer with fewer units than they asked for.
+        raise HTTPException(status_code=409, detail=f"a cart line holds at most {MAX_QUANTITY} units")
     else:
-        item.quantity = min(item.quantity + body.quantity, MAX_QUANTITY)
+        item.quantity += body.quantity
     db.flush()
     return _cart(db, user)
 
