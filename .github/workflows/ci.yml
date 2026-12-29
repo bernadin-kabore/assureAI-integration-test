@@ -86,6 +86,26 @@ jobs:
         with:
           name: junit-postgres
           path: reports/
+      # Separate reports for AssureAI's concurrency_tests and idempotency_tests checks (required for
+      # payment changes). Selected by test name: "concurrent" for races between requests; "once",
+      # "twice", "double" or "idempotent" for an operation repeated with a single effect. A report
+      # with no passing test counts as missing evidence, not as a pass.
+      - name: Concurrency tests
+        if: always()
+        run: pytest -k concurrent --junitxml=reports-concurrency/junit-concurrency.xml
+      - name: Idempotency tests
+        if: always()
+        run: pytest -k "once or twice or double or idempotent" --junitxml=reports-idempotency/junit-idempotency.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-concurrency
+          path: reports-concurrency/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-idempotency
+          path: reports-idempotency/
 
   # SAST and dependency scanning, published as SARIF artifacts. AssureAI pulls them as sast and sca
   # evidence (required for critical changes). Findings do not fail this job: AssureAI's policy decides.
