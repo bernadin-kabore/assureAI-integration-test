@@ -8,7 +8,7 @@ and what happened, including failures. Nothing here is a projected result.
 | 1. Prepare the integration repository | Done locally, see below |
 | 2. Prepare AssureAI for real integration | Done (see below) |
 | 3. Observe mode | Done (see below) |
-| 4. Enforce mode | Not started |
+| 4. Enforce mode | Done (see below) |
 | 5. Orchestrate mode | Not started |
 | 6. CI/CD integration | Not started |
 
@@ -216,3 +216,61 @@ Step 3 total spend: $1.01 (PR #1 $0.54, PR #2 $0.47).
 still there; AssureAI neither updates nor resolves them.
 
 **Still open:** the merge-gate requirements above, before Step 4.
+
+## Step 4: Enforce mode
+
+Run on 2026-12-29.
+
+**Second person.** Enforce mode needs a second approver, for policy weakenings and for pull requests.
+The second account is `kabore-platform` (GitHub, write access) linked to a second AssureAI account
+(`security_admin`, teams `security-team` and `platform-team`). **Both accounts belong to the
+repository owner.** This step therefore tests the mechanics of two-person control, not the
+independence of two people. An AI reviewer noticed it on PR #3 (FND-826).
+
+**Defects found and fixed in AssureAI:**
+
+10. **A PR's author could approve it.** PR-governed changes have no AssureAI requester and no AssureAI
+    user was linked to a GitHub login, so the separation-of-duties check compared against nothing.
+    Users now carry a GitHub login (set by an admin, audited); approving a PR change requires one
+    and refuses the PR's author.
+11. **Code-owner approvals named only the first owner,** as a team, and any org admin bypassed them.
+    With two owners only the first could approve. Now any listed owner may approve, matched by
+    GitHub login; being an admin is not ownership.
+12. **CI evidence could not reach AssureAI.** GitHub's runners cannot call a private AssureAI. AssureAI
+    now pulls the reports of a finished `workflow_run` with the App's Actions read permission (JUnit
+    and SARIF), but only from the configured workflow, from this repository (not a fork), for a PR
+    that does not change CI configuration. The App was subscribed to `workflow_run`.
+13. **Merge commits' CI runs were rejected** as "modifies CI configuration" (the merge commit has no
+    recorded content). The check now applies to open changes only.
+14. **An approval did not republish the checks.** CHG-1005 became `MERGE_READY` in AssureAI while the
+    PR still showed `AWAITING_APPROVAL`, and branch protection kept it blocked.
+
+**Policy and repository setup:**
+
+| What | How |
+|---|---|
+| Org policy v3: `api_contract_tests` and `behavioral_tests` no longer required at high/critical | Proposed by the admin account, flagged as a weakening (OPA), approved by the second account. Both are produced only by Orchestrate-mode contracts, so a plain PR could never meet them |
+| Org policy v4: critical changes need 1 approver instead of 2 | Same flow. With two people, two approvers who are not the author cannot exist |
+| Repository policy (`.assureai/policy.yaml`), `@kabore-platform` in CODEOWNERS | PR #3, merged in Observe mode with the security-team approval; the code-owner approval was impossible until then, because owners are read from `develop` |
+| SAST (Semgrep 1.190.0) and dependency scan (pip-audit 2.10.1) as SARIF artifacts | PR #4, merged in Observe mode. Its own CI run was rejected as evidence because it changes `ci.yml`. Semgrep 1.95.0 failed first: it needs `pkg_resources`, which current setuptools dropped. Both scanners report 0 findings |
+| CI evidence mapping | `junit-postgres` → `integration_tests`, `sast-report` → `sast`, `sca-report` → `sca` |
+| Enforce mode | `assureai-admin set-mode --mode enforce` |
+| Branch protection on `develop` | Requires `assurance/merge-gate` from the AssureAI App (app id bound), a pull request, no force pushes or deletion; applies to admins. Approvals are given in AssureAI, not as GitHub reviews |
+
+**Results:**
+
+| Test | Result |
+|---|---|
+| PR #2 (seeded defects), updated with `develop` | Merge gate **failure** (`BLOCKED`), GitHub `mergeable_state: blocked`. Reasons: code-owner approval, FND-831 (ownership), FND-832 (double restock), and two checks from v2 (see the gap below) |
+| PR #5, "Reject cart additions beyond the line limit instead of capping them" (high) | Trusted passing evidence pulled from CI: `integration_tests`, `sast`, `sca`, plus AssureAI's own `secret_scan`. Merge gate `AWAITING_APPROVAL` |
+| PR #5 approved by its author's AssureAI account | Refused: 403 "separation of duties: the author of a pull request cannot approve it" |
+| PR #5 approved by the second account (code owner) | Merge gate **success** (`AUTHORIZED`), `mergeable_state: clean`; merged, recorded as an authorized merge (CHG-1005) |
+
+**Known gaps:**
+- Verification requirements only accumulate on a change. PR #2, opened under v2, still requires
+  `api_contract_tests` and `behavioral_tests` after v3 removed them.
+- A PR that changes CI configuration never gets CI evidence, so in Enforce mode it needs a policy
+  exception (or Observe mode, as PR #4 used).
+- Observe-mode merges against a BLOCKED decision are recorded as authorized (not enforced), not as
+  gate bypasses.
+
