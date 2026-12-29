@@ -71,3 +71,29 @@ def get_order(order_id: int, user: CurrentUser, db: DbSession):
     if order is None or order.user_id != user.id:
         raise HTTPException(status_code=404, detail="order not found")
     return serialize(db, order)
+
+
+@router.post("/{order_id}/cancel")
+def cancel_order(order_id: int, user: CurrentUser, db: DbSession):
+    # Conditional transition: only one request can move the order out of 'created', so stock is
+    # returned exactly once. On PostgreSQL a concurrent cancel (or a pay holding FOR UPDATE on the
+    # order row) blocks here, then re-evaluates the predicate against the committed row.
+    cancelled = db.execute(
+        update(Order)
+        .where(Order.id == order_id, Order.user_id == user.id, Order.status == "created")
+        .values(status="cancelled")
+        .execution_options(synchronize_session=False)
+    )
+    if cancelled.rowcount != 1:
+        order = db.get(Order, order_id, populate_existing=True)
+        if order is None or order.user_id != user.id:
+            raise HTTPException(status_code=404, detail="order not found")
+        raise HTTPException(status_code=409, detail=f"order cannot be cancelled in status {order.status}")
+    items = db.execute(
+        select(OrderItem).where(OrderItem.order_id == order_id).order_by(OrderItem.product_id, OrderItem.id)
+    ).scalars()
+    for item in items:
+        db.execute(update(Product).where(Product.id == item.product_id).values(stock=Product.stock + item.quantity))
+    db.flush()
+    order = db.get(Order, order_id, populate_existing=True)
+    return serialize(db, order)
