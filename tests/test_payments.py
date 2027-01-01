@@ -110,3 +110,65 @@ def test_concurrent_pay_and_cancel_never_both_succeed(client, db, auth_headers, 
             assert db.query(Payment).filter(Payment.order_id == order_id).count() == 0
     db.expire_all()
     assert db.get(Product, product.id).stock == 100 - paid_rounds
+
+
+def _signal(name: str) -> float:
+    from prometheus_client import REGISTRY
+
+    return REGISTRY.get_sample_value(name) or 0.0
+
+
+def test_a_normal_checkout_records_no_contract_violation(client, products, auth_headers, provider):
+    before = (_signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total"))
+    provider.script(["declined", "unavailable"])
+    statuses = []
+    for _ in range(3):  # declined, unavailable, then paid
+        order = _order(client, products, auth_headers)
+        resp = client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers)
+        assert resp.status_code == 200
+        statuses.append(resp.json()["status"])
+    assert statuses == ["failed", "failed", "succeeded"]
+    after = (_signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total"))
+    assert after == before
+
+
+def test_a_charge_lost_to_a_timeout_then_retried_is_counted(client, db, products, auth_headers, provider):
+    """The provider charges, then times out: the ledger says failed (a mismatch). Each attempt has its own
+    idempotency key, so the retry charges again (a duplicate). Both are what canary analysis must see."""
+    dup, mismatch = _signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total")
+    provider.script(["charge_then_timeout"])
+    order = _order(client, products, auth_headers)
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "failed"
+    assert _signal("payments_reconciliation_mismatch_total") == mismatch + 1
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "succeeded"
+    assert provider.successful_charges_for(order["id"]) == 2
+    assert _signal("payments_duplicate_charge_total") == dup + 1
+
+
+def test_contract_signals_are_exported_before_any_payment(client):
+    body = client.get("/metrics").text
+    assert "payments_duplicate_charge_total" in body
+    assert "payments_reconciliation_mismatch_total" in body
+
+
+def test_a_second_successful_payment_in_the_ledger_is_a_duplicate(client, db, products, auth_headers, provider):
+    """Another instance's provider never sees this instance's charges; the shared ledger does."""
+    order = _order(client, products, auth_headers)
+    db.add(Payment(order_id=order["id"], amount_cents=order["total_cents"], status="succeeded", attempts=1))
+    db.commit()
+    dup = _signal("payments_duplicate_charge_total")
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "succeeded"
+    assert provider.successful_charges_for(order["id"]) == 1  # this instance charged once
+    assert _signal("payments_duplicate_charge_total") == dup + 1
+
+
+def test_a_failure_to_count_never_fails_the_payment(client, products, auth_headers, provider, monkeypatch):
+    from app.payments import service
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("metrics backend down")
+
+    monkeypatch.setattr(service, "_record_runtime_signals", broken)
+    order = _order(client, products, auth_headers)
+    paid = client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()
+    assert paid["status"] == "succeeded" and paid["order_status"] == "paid"
