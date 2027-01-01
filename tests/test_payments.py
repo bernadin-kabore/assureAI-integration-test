@@ -121,9 +121,13 @@ def _signal(name: str) -> float:
 def test_a_normal_checkout_records_no_contract_violation(client, products, auth_headers, provider):
     before = (_signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total"))
     provider.script(["declined", "unavailable"])
+    statuses = []
     for _ in range(3):  # declined, unavailable, then paid
         order = _order(client, products, auth_headers)
-        client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers)
+        resp = client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers)
+        assert resp.status_code == 200
+        statuses.append(resp.json()["status"])
+    assert statuses == ["failed", "failed", "succeeded"]
     after = (_signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total"))
     assert after == before
 
@@ -145,3 +149,26 @@ def test_contract_signals_are_exported_before_any_payment(client):
     body = client.get("/metrics").text
     assert "payments_duplicate_charge_total" in body
     assert "payments_reconciliation_mismatch_total" in body
+
+
+def test_a_second_successful_payment_in_the_ledger_is_a_duplicate(client, db, products, auth_headers, provider):
+    """Another instance's provider never sees this instance's charges; the shared ledger does."""
+    order = _order(client, products, auth_headers)
+    db.add(Payment(order_id=order["id"], amount_cents=order["total_cents"], status="succeeded", attempts=1))
+    db.commit()
+    dup = _signal("payments_duplicate_charge_total")
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "succeeded"
+    assert provider.successful_charges_for(order["id"]) == 1  # this instance charged once
+    assert _signal("payments_duplicate_charge_total") == dup + 1
+
+
+def test_a_failure_to_count_never_fails_the_payment(client, products, auth_headers, provider, monkeypatch):
+    from app.payments import service
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("metrics backend down")
+
+    monkeypatch.setattr(service, "_record_runtime_signals", broken)
+    order = _order(client, products, auth_headers)
+    paid = client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()
+    assert paid["status"] == "succeeded" and paid["order_status"] == "paid"

@@ -1,5 +1,6 @@
 """Payment service: charges an order through the (mock) payment provider."""
 
+import logging
 import uuid
 
 from sqlalchemy import func, select
@@ -8,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.metrics import DUPLICATE_CHARGES, PAYMENTS_TOTAL, RECONCILIATION_MISMATCHES
 from app.models import Order, Payment
 from app.payments.provider import CardDeclined, ProviderTimeout, ProviderUnavailable
+
+log = logging.getLogger(__name__)
 
 
 def pay_order(db: Session, order: Order, provider) -> Payment:
@@ -36,7 +39,10 @@ def pay_order(db: Session, order: Order, provider) -> Payment:
         order.status = "payment_failed"
         PAYMENTS_TOTAL.labels(outcome="error").inc()
     payment.attempts = 1
-    _record_runtime_signals(db, order, payment, provider)
+    try:
+        _record_runtime_signals(db, order, payment, provider)
+    except Exception:  # noqa: BLE001 - counting must never fail a payment that the provider already took
+        log.exception("could not record payment runtime signals for order %s", order.id)
     return payment
 
 
