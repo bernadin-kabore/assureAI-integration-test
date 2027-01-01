@@ -68,6 +68,11 @@ class MockPaymentProvider:
             raise SimulatedCrash()
         return charge
 
+    def charge_for_key(self, idempotency_key: str) -> dict | None:
+        """The charge made under this idempotency key, if the provider processed one."""
+        with self._lock:
+            return self._by_key.get(idempotency_key)
+
     def successful_charges_for(self, order_id: int) -> int:
         with self._lock:
             return sum(1 for c in self.charges if c["order_id"] == order_id)

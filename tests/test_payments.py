@@ -110,3 +110,38 @@ def test_concurrent_pay_and_cancel_never_both_succeed(client, db, auth_headers, 
             assert db.query(Payment).filter(Payment.order_id == order_id).count() == 0
     db.expire_all()
     assert db.get(Product, product.id).stock == 100 - paid_rounds
+
+
+def _signal(name: str) -> float:
+    from prometheus_client import REGISTRY
+
+    return REGISTRY.get_sample_value(name) or 0.0
+
+
+def test_a_normal_checkout_records_no_contract_violation(client, products, auth_headers, provider):
+    before = (_signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total"))
+    provider.script(["declined", "unavailable"])
+    for _ in range(3):  # declined, unavailable, then paid
+        order = _order(client, products, auth_headers)
+        client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers)
+    after = (_signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total"))
+    assert after == before
+
+
+def test_a_charge_lost_to_a_timeout_then_retried_is_counted(client, db, products, auth_headers, provider):
+    """The provider charges, then times out: the ledger says failed (a mismatch). Each attempt has its own
+    idempotency key, so the retry charges again (a duplicate). Both are what canary analysis must see."""
+    dup, mismatch = _signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total")
+    provider.script(["charge_then_timeout"])
+    order = _order(client, products, auth_headers)
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "failed"
+    assert _signal("payments_reconciliation_mismatch_total") == mismatch + 1
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "succeeded"
+    assert provider.successful_charges_for(order["id"]) == 2
+    assert _signal("payments_duplicate_charge_total") == dup + 1
+
+
+def test_contract_signals_are_exported_before_any_payment(client):
+    body = client.get("/metrics").text
+    assert "payments_duplicate_charge_total" in body
+    assert "payments_reconciliation_mismatch_total" in body
