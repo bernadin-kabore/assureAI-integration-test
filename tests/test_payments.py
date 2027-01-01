@@ -132,17 +132,31 @@ def test_a_normal_checkout_records_no_contract_violation(client, products, auth_
     assert after == before
 
 
-def test_a_charge_lost_to_a_timeout_then_retried_is_counted(client, db, products, auth_headers, provider):
-    """The provider charges, then times out: the ledger says failed (a mismatch). Each attempt has its own
-    idempotency key, so the retry charges again (a duplicate). Both are what canary analysis must see."""
+def test_a_charge_lost_to_a_timeout_is_not_charged_again_on_retry(client, db, products, auth_headers, provider):
+    """The provider charges, then times out: the ledger says failed (a mismatch, counted). The retry reuses the
+    order's idempotency key, so the provider returns the original charge instead of charging twice."""
     dup, mismatch = _signal("payments_duplicate_charge_total"), _signal("payments_reconciliation_mismatch_total")
     provider.script(["charge_then_timeout"])
     order = _order(client, products, auth_headers)
     assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "failed"
     assert _signal("payments_reconciliation_mismatch_total") == mismatch + 1
+    retry = client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()
+    assert retry["status"] == "succeeded" and retry["order_status"] == "paid"
+    assert provider.successful_charges_for(order["id"]) == 1
+    assert _signal("payments_duplicate_charge_total") == dup
+    assert _signal("payments_reconciliation_mismatch_total") == mismatch + 1  # the retry agrees with the provider
+    payments = db.query(Payment).filter(Payment.order_id == order["id"]).order_by(Payment.id).all()
+    assert [p.status for p in payments] == ["failed", "succeeded"]
+    assert len({p.idempotency_key for p in payments}) == 1
+
+
+def test_a_declined_card_can_be_paid_on_retry(client, products, auth_headers, provider):
+    """A decline records no charge, so reusing the key does not replay it."""
+    provider.script(["declined"])
+    order = _order(client, products, auth_headers)
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "failed"
     assert client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers).json()["status"] == "succeeded"
-    assert provider.successful_charges_for(order["id"]) == 2
-    assert _signal("payments_duplicate_charge_total") == dup + 1
+    assert provider.successful_charges_for(order["id"]) == 1
 
 
 def test_contract_signals_are_exported_before_any_payment(client):

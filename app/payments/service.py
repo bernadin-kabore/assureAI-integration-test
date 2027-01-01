@@ -1,7 +1,6 @@
 """Payment service: charges an order through the (mock) payment provider."""
 
 import logging
-import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,12 +12,18 @@ from app.payments.provider import CardDeclined, ProviderTimeout, ProviderUnavail
 log = logging.getLogger(__name__)
 
 
+def order_idempotency_key(order: Order) -> str:
+    """One key per order, reused by every attempt. A charge the provider made but could not confirm (a timeout
+    after processing) is then returned by the retry instead of being charged again."""
+    return f"order-{order.id}"
+
+
 def pay_order(db: Session, order: Order, provider) -> Payment:
     payment = Payment(
         order_id=order.id,
         amount_cents=order.total_cents,
         status="created",
-        idempotency_key=f"order-{order.id}-{uuid.uuid4().hex}",
+        idempotency_key=order_idempotency_key(order),
     )
     db.add(payment)
     db.flush()
