@@ -342,3 +342,82 @@ CI reports. PR #2 was closed, superseded by PR #8.
 - Comments from superseded reviews still stay on the PR (Step 3).
 
 **Next:** Step 6, a release of `main` evaluated by AssureAI and a local canary.
+
+## Step 6: CI/CD release evaluation and canary
+
+Run on 2027-01-01.
+
+**Setup:**
+
+| What | How |
+|---|---|
+| Release route exposed | The webhook gateway forwards only `POST /api/v1/releases/evaluate`, and only with a pipeline token (`Bearer aai_p…`). Through ngrok: 403 without one; every other path 404 |
+| Pipeline credential | "release pipeline (integration test)", repository-bound, scopes `release.evaluate`, `deployment.report`, `runtime.report` (no `evidence.publish`: CI evidence still arrives by the pull model), expires 2027-01-15. Created by the org admin |
+| GitHub environment `release` | Secret `ASSUREAI_PIPELINE_TOKEN`, variable `ASSUREAI_URL`; deployments from `main` only; `kabore-platform` must approve each run, self-review prevented. A PR can never read the token |
+| Release workflow | `.github/workflows/release.yml` and `.github/scripts/release_evaluate.py`, PR #11 = CHG-1012, merged with a `CHECK:INTEGRATION_TESTS` exception (it changes CI configuration). On push to `main`: build, push to GHCR (one manifest), ask AssureAI for a decision, fail on DENY, attach AssureAI's DSSE attestation with `cosign attach attestation`. It runs on `push`, not `workflow_run`: a `workflow_run` job runs on the default branch (`develop`), which the environment refuses. It retries while the only reasons are missing release evidence |
+| Local production | `examples/local-canary` in the AssureAI repository: `shop-stable` and `shop-canary` on one database behind an nginx split, toxiproxy in front of the canary only, a load generator measuring every response by track |
+
+**Releases:**
+
+| Release | Result |
+|---|---|
+| PR #12 = CHG-1013, `develop` -> `main`, merged as `e69d71f` | Release run 53188637541: **ALLOW** on the first request. Changes CHG-1007 (critical), CHG-1011, CHG-1012, CHG-1013, all merge-authorized; `sast` and `sca` passed. Attestation attached |
+| PR #14 = CHG-1015, merged as `3da2b61` | Release run 53197135186: **ALLOW** (CHG-1014, CHG-1015; `sast`, `sca` passed) for `sha256:3e4674ff…9bf4c`. Attestation attached |
+
+The expected DENY for Observe-mode merges (PR #3) was not exercised: that merge predates `main`.
+
+**Canary results:**
+
+| Deployment | Result |
+|---|---|
+| `6dca9200`, image of `e69d71f` | Healthy (error rate 0, p95 ratio ~1.03) but **HOLD** three times: "missing telemetry: payments_duplicate_charge_total, payments_reconciliation_mismatch_total". CHG-1007's contract names them; nothing emitted them. Stopped at 10%, traffic returned to stable |
+| `0a9d8e9a`, image of `3da2b61` (after fixes 29 and 30 and PR #13) | **PROMOTE** at 10, 25 and 50% (error rate 0; p95 ratio 1.07, 1.03, 1.05; both payment signals 0 while the canary took 145 payments), promoted to 100%. CHG-1007 and CHG-1011 to CHG-1015 **COMPLETED** |
+| `469d9fe3`, the same image with a 400 ms latency fault in front of the canary | **PAUSE** at 10%: "Regression detected in latency_p95_seconds" (canary 487 ms, stable 32 ms, ratio 15.3 > 1.25; error rate 0). Incident `93942d4f`, critical, requires business recovery. Rolled back in the console by a person, with a reason; the controller moved all traffic to stable within seconds |
+
+**Shop change:** PR #13 = CHG-1014 (critical) exports the payment contract's signals:
+`payments_duplicate_charge_total` (a charge for an order the ledger or provider shows as charged before) and
+`payments_reconciliation_mismatch_total` (the provider's record of an attempt disagrees with the ledger's).
+Recording them can never fail a payment. AssureAI's review of it found three real problems below the
+publishing threshold (FND-892, 893, 894), fixed before merge.
+
+**Defect found in the shop, not fixed:** every payment attempt has its own idempotency key, so a charge lost to
+a provider timeout (`charge_then_timeout`) and then retried charges the customer twice. A test shows both new
+counters firing on that path. The fix (one key per order, reused on retry) needs its own change.
+
+**Defects found and fixed in AssureAI:**
+
+26. **A pipeline credential always got every scope for 90 days,** including `evidence.publish`: the console's
+    form sent neither scopes nor expiry. It now offers both.
+27. **Exceptions could be decided in the console but only requested through the API.** A change's Approvals
+    tab now has a request form.
+28. **A release PR's CI evidence was rejected.** PR #12 carries CHG-1012's workflow, so its diff touches
+    `.github/workflows`, and both its CI run and `develop`'s own push run were rejected as "the change modifies
+    CI configuration". A run is now accepted when its commit is on the default branch (GitHub compare:
+    identical or behind); any other answer or an error still rejects.
+29. **A contract's runtime signals had no source.** Canary analysis could only receive them through
+    `runtime.report`; the Prometheus client queried error rate and latency alone. It now queries each counter
+    a contract names, per track. The service, track and metric names are validated before they go into PromQL
+    (the service name, from the analyze request, was interpolated unchecked).
+30. **The load generator never paid for an order** (harness), so zero duplicate charges would have proved
+    nothing. About 2% of its requests are now checkouts; it tops up stock in the example's database, since the
+    shop has no restock API.
+
+**Operational notes:**
+- The ngrok agent is behind a compose profile and was not started with the stack: the merge of PR #8 got 404s,
+  redelivered through the App API once it was up (Step 5).
+- The Anthropic key the stack reads is the secret file, not `.env`; the old key got 401 and the first AI review
+  of PR #10 failed until it was replaced.
+- Rebuilding one service with `docker compose up -d --build web` also recreated Postgres; the worker could not
+  resolve it, exited, and, with no restart policy, stayed down for about 40 minutes. Rebuild with `--no-deps`.
+
+**Known gaps:**
+- **A PR-governed change gets no behavioral contract,** so the bad canary of CHG-1014, which changes payment
+  code, was checked on error rate and latency only; no payment signal was required.
+- The incident stays open after the rollback.
+- Deployment `6dca9200` (the first attempt) is still `in_progress` at 10% in AssureAI; it was never rolled back.
+- The latency regression is an infrastructure fault; a code regression and `auto_rollback: true` (ROLLBACK
+  without a person) were not tried.
+- p95 rose from ~7 ms to ~26 ms on both tracks during the healthy run, most likely because the load users
+  accumulate orders that `GET /api/orders` returns. It affects both cohorts, so the ratio test is unaffected.
+
+**Not covered:** a real Kubernetes cluster with AssureAI's Argo Rollouts controller, and Kyverno admission.
