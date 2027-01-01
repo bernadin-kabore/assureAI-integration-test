@@ -47,7 +47,7 @@ class Order(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     total_cents: Mapped[int] = mapped_column(Integer)
-    # created | paid | payment_failed
+    # created | paid | payment_failed | cancelled
     status: Mapped[str] = mapped_column(String(30), default="created")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

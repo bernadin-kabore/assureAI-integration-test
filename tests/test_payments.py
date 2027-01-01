@@ -1,5 +1,12 @@
-from app.models import Payment
-from tests.conftest import register_and_login
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.models import Payment, Product
+from tests.conftest import TEST_DATABASE_URL, register_and_login
 
 
 def _order(client, products, headers, sku="BOOK", quantity=1):
@@ -49,3 +56,57 @@ def test_cannot_pay_someone_elses_order(client, products, auth_headers, provider
 
 def test_payment_requires_auth(client, products, provider):
     assert client.post("/api/orders/1/pay").status_code == 401
+
+
+def test_cannot_pay_cancelled_order(client, db, products, auth_headers, provider):
+    order = _order(client, products, auth_headers, quantity=2)
+    assert client.post(f"/api/orders/{order['id']}/cancel", headers=auth_headers).status_code == 200
+    resp = client.post(f"/api/orders/{order['id']}/pay", headers=auth_headers)
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "order is cancelled"
+    assert provider.attempts == 0
+    assert db.query(Payment).filter(Payment.order_id == order["id"]).count() == 0
+    assert client.get(f"/api/orders/{order['id']}", headers=auth_headers).json()["status"] == "cancelled"
+    db.expire_all()
+    assert db.get(Product, products["BOOK"]).stock == 3
+
+
+def test_other_user_paying_cancelled_order_gets_404(client, products, auth_headers, provider):
+    order = _order(client, products, auth_headers)
+    assert client.post(f"/api/orders/{order['id']}/cancel", headers=auth_headers).status_code == 200
+    other = register_and_login(client, "other@example.test")
+    assert client.post(f"/api/orders/{order['id']}/pay", headers=other).status_code == 404
+    assert provider.attempts == 0
+
+
+@pytest.mark.skipif(not TEST_DATABASE_URL.startswith("postgresql"), reason="needs real row locking (PostgreSQL)")
+def test_concurrent_pay_and_cancel_never_both_succeed(client, db, auth_headers, provider):
+    product = Product(sku="BULK", name="Bulk", description="", category="home", price_cents=100, stock=100)
+    db.add(product)
+    db.commit()
+    provider.latency_seconds = 0.05  # keep the order row locked while the charge is in flight
+    paid_rounds = 0
+    for _ in range(10):
+        client.post("/api/cart", json={"product_id": product.id, "quantity": 1}, headers=auth_headers)
+        order_id = client.post("/api/orders", headers=auth_headers).json()["id"]
+        barrier = threading.Barrier(2)
+
+        def call(action, order_id=order_id, barrier=barrier):
+            with TestClient(app) as c:
+                barrier.wait()
+                return action, c.post(f"/api/orders/{order_id}/{action}", headers=auth_headers).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = dict(pool.map(call, ["pay", "cancel"]))
+        assert sorted(results.values()) == [200, 409], results
+        status = client.get(f"/api/orders/{order_id}", headers=auth_headers).json()["status"]
+        if results["pay"] == 200:
+            paid_rounds += 1
+            assert status == "paid"
+            assert provider.successful_charges_for(order_id) == 1
+        else:
+            assert status == "cancelled"
+            assert provider.successful_charges_for(order_id) == 0
+            assert db.query(Payment).filter(Payment.order_id == order_id).count() == 0
+    db.expire_all()
+    assert db.get(Product, product.id).stock == 100 - paid_rounds

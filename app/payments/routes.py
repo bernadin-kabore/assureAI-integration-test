@@ -16,6 +16,10 @@ def pay(order_id: int, user: CurrentUser, db: DbSession):
         raise HTTPException(status_code=404, detail="order not found")
     if order.status == "paid":
         raise HTTPException(status_code=409, detail="order already paid")
+    # The order row is locked (FOR UPDATE), so a concurrent cancel cannot slip in between this check
+    # and the charge; a cancel that committed first is visible here.
+    if order.status == "cancelled":
+        raise HTTPException(status_code=409, detail="order is cancelled")
     payment = pay_order(db, order, provider)
     return {
         "payment_id": payment.id,
