@@ -372,7 +372,7 @@ The expected DENY for Observe-mode merges (PR #3) was not exercised: that merge 
 |---|---|
 | `6dca9200`, image of `e69d71f` | Healthy (error rate 0, p95 ratio ~1.03) but **HOLD** three times: "missing telemetry: payments_duplicate_charge_total, payments_reconciliation_mismatch_total". CHG-1007's contract names them; nothing emitted them. Stopped at 10%, traffic returned to stable |
 | `0a9d8e9a`, image of `3da2b61` (after fixes 29 and 30 and PR #13) | **PROMOTE** at 10, 25 and 50% (error rate 0; p95 ratio 1.07, 1.03, 1.05; both payment signals 0 while the canary took 145 payments), promoted to 100%. CHG-1007 and CHG-1011 to CHG-1015 **COMPLETED** |
-| `469d9fe3`, the same image with a 400 ms latency fault in front of the canary | **PAUSE** at 10%: "Regression detected in latency_p95_seconds" (canary 487 ms, stable 32 ms, ratio 15.3 > 1.25; error rate 0). Incident `93942d4f`, critical, requires business recovery. Rolled back in the console by a person, with a reason; the controller moved all traffic to stable within seconds |
+| `469d9fe3`, the same image with a 400 ms latency fault in front of the canary | **PAUSE** at 10%: "Regression detected in latency_p95_seconds" (canary 487 ms, stable 32 ms, ratio 15.3 > 1.25; error rate 0). Incident `93942d4f`, critical, requires business recovery. Rolled back in the console by a person, with a reason; the controller moved all traffic to stable within seconds. The console shows the business-recovery note on the incident ("Rollback restores code, not data…"), and it stays there after the rollback |
 
 **Shop change:** PR #13 = CHG-1014 (critical) exports the payment contract's signals:
 `payments_duplicate_charge_total` (a charge for an order the ledger or provider shows as charged before) and
@@ -414,6 +414,8 @@ counters firing on that path. The fix (one key per order, reused on retry) needs
 - **A PR-governed change gets no behavioral contract,** so the bad canary of CHG-1014, which changes payment
   code, was checked on error rate and latency only; no payment signal was required.
 - The incident stays open after the rollback.
+- The console's sidebar shows the organization's adoption mode (`observe`), not the repository's
+  (`orchestrate`, which is what AssureAI enforced), so it reads as if nothing were enforced.
 - Deployment `6dca9200` (the first attempt) is still `in_progress` at 10% in AssureAI; it was never rolled back.
 - The latency regression is an infrastructure fault; a code regression and `auto_rollback: true` (ROLLBACK
   without a person) were not tried.
