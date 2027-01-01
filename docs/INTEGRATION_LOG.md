@@ -274,3 +274,71 @@ independence of two people. An AI reviewer noticed it on PR #3 (FND-826).
 - Observe-mode merges against a BLOCKED decision are recorded as authorized (not enforced), not as
   gate bypasses.
 
+
+## Step 5: Orchestrate mode
+
+Run from 2026-12-29 to 2027-01-01.
+
+**Governed agent.** A headless Claude Code session, run from this repository with AssureAI's hooks in
+`.claude/settings.json`, a local `CLAUDE.md`, and AssureAI's MCP server configured outside the
+repository. Its credential is an AssureAI agent token ("claude-code (integration test)"). The task was
+the order cancellation of PR #2, done again under governance: CHG-1007, PR #8
+(`agent/order-cancellation`).
+
+**Flow validated live:**
+
+| Stage | Result |
+|---|---|
+| Prompt | The prompt hook registered CHG-1007; a later prompt naming the change joined it instead of creating a new one (after fix 16) |
+| Plan | The agent explored read-only, submitted a plan, revised it on blocking plan findings and stopped at human approval. A material plan change (v2 → v3) invalidated the earlier approval |
+| Contract | A person waived the contract invariants that do not apply, with a reason, and approved contract v3 |
+| Implementation | The agent got an ALLOW grant and implemented within the approved paths (drift: in scope), committed and submitted |
+| Verification | The worker verified `df218c4` in the docker sandbox: repository tests 47 passed, 3 PostgreSQL-only skipped, BC-006 included |
+| CI evidence | Pulled from the PR's CI run: `junit-postgres` → `integration_tests`, `sast-report` → `sast`, `sca-report` → `sca`, `junit-concurrency` → `concurrency_tests`, `junit-idempotency` → `idempotency_tests` (PR #9 split the last two) |
+| Approvals | Critical risk: plan (payment-service-owner), contract, then code approvals on `df218c4` from payment-service-owner and a code owner, all from the second account. Each approval is a separate row on the change's Approvals tab |
+| Merge | Merge gate `AUTHORIZED`, `mergeable_state: clean`; PR #8 merged on 2027-01-01 (`1355386`), CHG-1007 `MERGED` |
+
+PR #7 (`governance/assurance-harness`) added `assurance_harness.py` and protects it; PR #9 split the
+CI reports. PR #2 was closed, superseded by PR #8.
+
+**Defects found and fixed in AssureAI:**
+
+15. **Agent tokens were rejected on PostgreSQL.** The agent row is under row-level security and was
+    read before the tenant was set.
+16. **A prompt naming the session's change was registered as a new change.**
+17. **Inapplicable contract invariants could not be set aside.** A person can now waive a non-critical
+    invariant, with a reason. Retry and migration triggers ignore negated mentions ("no retries").
+18. **The API refused to verify.** It ran verification in-process and, holding credentials without a
+    docker sandbox, refused to run repository code. It now hands the pipeline to the worker.
+19. **Without `assurance_harness.py`, tests failed to generate.** The invariant now shows "no automated
+    test"; pytest continues past collection errors.
+20. **A repository policy undid org relaxations.** It merged built-in defaults for settings it never
+    stated.
+21. **Dropped policy requirements stayed on open changes.** They are now removed when the active policy
+    no longer asks for them. This closes the Step 4 gap where PR #2 kept requirements v3 had removed.
+22. **A PR mentioning a change key was attached to that change.** A PR now joins a change only by
+    naming it and carrying its submitted commit.
+23. **A required check could not be excepted.** An exception can now exempt a required check without
+    evidence (`CHECK:<name>`), never a failed check or the secret scan. The console lists and decides
+    exceptions, and the Approvals page shows pending ones.
+24. **An excepted check turned `assurance/behavioral-verification` red.**
+25. **Standard-library imports were undeclared dependencies** (`tempfile`). The review now uses the
+    interpreter's full module list.
+
+**Operational notes:**
+- On 2026-12-30 every Actions run in this repository stayed queued for over an hour, with no incident
+  on githubstatus.com; they ran later the same day and passed.
+- On 2027-01-01 the merge's webhooks (`push`, `pull_request closed`, `check_suite`, `workflow_run`) got
+  404 because the ngrok agent, behind a compose profile, had not been started with the stack. They were
+  redelivered through the App API (`POST /app/hook/deliveries/{id}/attempts`) once it was up.
+- Four dead-letter jobs from 2026-12-29 (a webhook replay, a manual re-run, two publishes before the
+  branch existed) are kept as a record: the engine can retry a dead-letter job but not dismiss one.
+
+**Known gaps:**
+- Contract invariants are chosen from templates by keywords, not derived from the plan's declared
+  behavior.
+- `PLAN_INVALID` lists the failing fields, but the MCP tool result shows only the message, so the
+  agent fetched the schema to find the field.
+- Comments from superseded reviews still stay on the PR (Step 3).
+
+**Next:** Step 6, a release of `main` evaluated by AssureAI and a local canary.
